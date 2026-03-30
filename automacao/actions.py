@@ -1,213 +1,226 @@
 """
-Ações modulares do bot.
-Cada função aqui deve representar uma ação clara do usuário na página.
+Ações modulares do bot — DrissionPage v4.
+Iframe correto: page.get_frame(iframe_elemento)
 """
-from selenium.webdriver.chrome.webdriver import WebDriver
-
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+import random
 import time
+from DrissionPage import ChromiumPage
+
+# Timeout global (a lição demora para carregar)
+TIMEOUT_LICAO = 30
 
 
-def navegar_para_licoes(driver: WebDriver):
-    """
-    Exemplo de função para clicar no menu e ir para a área das aulas.
-    """
-    print("📚 [Ação] Indo para a área de lições...")
-    pass
-
-def clicar_botao_study(driver: WebDriver):
-    """
-    Aguarda e clica no botão "Study" da página.
-    """
+def clicar_botao_study(page: ChromiumPage):
     print("📚 [Ação] Procurando o botão 'Study'...")
     try:
-        estudo_btn = WebDriverWait(driver, 10).until(
-            EC.element_to_be_clickable((By.XPATH, "//button[normalize-space()='Study']"))
-        )
-        estudo_btn.click()
+        btn = page.ele('xpath://button[normalize-space()="Study"]', timeout=TIMEOUT_LICAO)
+        btn.click()
         print("✅ [Sucesso] Botão 'Study' clicado!")
     except Exception as e:
         print(f"❌ [Erro] Falha ao localizar/clicar no botão 'Study': {e}")
 
 
-def obter_quantidade_licoes(driver: WebDriver) -> int:
-    """Busca quantas lições existem na página atual."""
+def obter_quantidade_licoes(page: ChromiumPage) -> int:
     try:
-        # Pega a lista com as classes principais que o usuário mencionou
-        # Usamos xpath mais genérico para pegar a base
-        licoes = WebDriverWait(driver, 10).until(
-            EC.presence_of_all_elements_located((By.XPATH, "//li[contains(@class, 'border-t-gray-200')]"))
-        )
+        licoes = page.eles("xpath://li[contains(@class, 'border-t-gray-200')]", timeout=TIMEOUT_LICAO)
         return len(licoes)
     except Exception as e:
         print(f"❌ [Erro] Não conseguiu encontrar as lições na tela: {e}")
         return 0
 
-def entrar_na_licao(driver: WebDriver, indice_1_based: int) -> bool:
-    """Clica na lição pelo índice visual (1, 2, 3...) usando o XPath formatado."""
+
+def entrar_na_licao(page: ChromiumPage, indice_1_based: int) -> bool:
     try:
-        xpath = f"(//li[contains(@class, 'border-t-gray-200')])[{indice_1_based}]"
-        
-        # Espera a lição estar ali
-        licao = WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.XPATH, xpath))
-        )
-        
-        # Scroll suave para colocar na tela
-        driver.execute_script("arguments[0].scrollIntoView({behavior: 'smooth', block: 'center'});", licao)
-        time.sleep(2) # Pausa amigável (o dobro) para o React não surtar com cliques muito rápidos após scroll
-        
-        url_antes = driver.current_url
-        
-        # Tenta o clique de forma nativa e física primeiro (Selenium)
+        xpath = f"xpath:(//li[contains(@class, 'border-t-gray-200')])[{indice_1_based}]"
+        licao = page.ele(xpath, timeout=TIMEOUT_LICAO)
+
+        licao.scroll.to_see()
+        page.wait(random.uniform(1.2, 2.0))
+
+        url_antes = page.url
+        licao.click()
+        print(f"🖱️ [Ação] Clique disparado na lição {indice_1_based}...")
+
         try:
-            licao.click()
-        except:
-            # Se for interceptado por outra Div, usa ActionChains para mover e clicar no meio da LI
-            from selenium.webdriver.common.action_chains import ActionChains
-            ActionChains(driver).move_to_element(licao).click().perform()
-            
-        print(f"🖱️  [Ação] Clique disparado na lição {indice_1_based}...")
-        
-        # Pausa extra de 2 segundos para dar tempo à aplicação processar a transição de estado da tela.
-        # Muitas vezes o "Oops Something went wrong" ocorre porque o Selenium já bombardeia o DOM
-        # antes mesmo de a transição estar finalizada.
-        time.sleep(2)
-        
-        # Esperamos a página mudar. Se não mudar em 5 segundos, significa que o clique falhou 
-        # (seja por erro ou por ser uma lição trancada de nível superior)
-        try:
-            WebDriverWait(driver, 6).until(lambda d: d.current_url != url_antes)
+            page.wait.url_change(url_antes, timeout=TIMEOUT_LICAO)
             print(f"✅ [Ação] Entrou com sucesso na tela da lição {indice_1_based}.")
-            
-            # Mais um fôlego para os event listeners terminarem de colar a nova página
-            time.sleep(2)
-            
+            # Pausa extra — página da lição é lenta
+            page.wait(random.uniform(4.0, 6.0))
             return True
-        except:
-            print(f"⚠️ [Aviso] A página não mudou após o clique. Lição pode estar travada.")
+        except Exception:
+            print("⚠️ [Aviso] A página não mudou após o clique. Lição pode estar travada.")
             return False
-            
+
     except Exception as e:
         print(f"❌ [Erro] Falha ao localizar/clicar na lição {indice_1_based}: {e}")
         return False
 
-def verificar_se_licao_completa(driver: WebDriver) -> bool:
-    """Verifica se a lição atual já tem a mensagem de status ou botão de refazer."""
-    
-    # EF English Live engole o conteúdo da lição dentro de um IFRAME.
-    # O Selenium precisa primeiro "entrar" no IFrame para conseguir enxergar o HTML lá de dentro.
-    try:
-        iframe = WebDriverWait(driver, 10).until(
-            EC.presence_of_element_located((By.XPATH, "//iframe[contains(@src, 'lesson-player')]"))
-        )
-        driver.switch_to.frame(iframe)
-        print("🤿 [Ação] Mergulhando a visão do robô dentro do IFrame da lição...")
-    except:
-        # Se não achou IFrame, seguimos procurando na tela normal só por precaução
-        pass
 
+def _pegar_iframe(page: ChromiumPage, timeout: int = TIMEOUT_LICAO):
+    """
+    Localiza o iframe do lesson-player e, se houver um iframe INTERNO (aninhado)
+    dentro dele, retorna o innermost frame automaticamente.
+
+    Estrutura comum da plataforma:
+      Main Page
+        └─ iframe[lesson-player]   ← frame externo
+              └─ iframe[activity]  ← frame aninhado (quando uma atividade está aberta)
+
+    Retorna o frame mais profundo encontrado (ou None se nenhum existir).
+    """
+    # Nível 1: iframe principal do lesson-player
     try:
-        xpath_sucesso = (
-            "//*[contains(@class, 'passed-or-completed-message')] | "
-            "//*[contains(text(), 'Retake lesson')] | "
-            "//span[contains(text(), 'Pass')]"
+        iframe_ele = page.ele(
+            "xpath://iframe[contains(@src, 'lesson-player')]",
+            timeout=timeout,
         )
-        
-        # Espera de até 30s
-        WebDriverWait(driver, 30).until(
-            EC.presence_of_element_located((By.XPATH, xpath_sucesso))
+        if not iframe_ele:
+            return None
+        outer = page.get_frame(iframe_ele)
+    except Exception as e:
+        print(f"⚠️ [iframe] Não encontrou o iframe da lição: {e}")
+        return None
+
+    # Nível 2: verifica se há um iframe aninhado (atividade num mini-site)
+    try:
+        inner_ele = outer.ele(
+            "xpath://iframe",  # qualquer iframe dentro do player
+            timeout=3,         # timeout curto — pode não existir
         )
-        print("ℹ️  [Status] Lição já concluída! (Achei o 'Retake lesson' ou 'Pass')")
-        
-        # Se deu certo, sempre reseta o foco pro site "Mãe", pro driver.back() não dar pau
-        driver.switch_to.default_content()
-        return True
-    except:
-        print("⭐ [Status] Lição limpa detectada! (Nenhuma mensagem de concluído). É essa mesmo!")
-        # Sai do Iframe se não achar as mensagens de Lição Pronta
-        driver.switch_to.default_content()
+        if inner_ele:
+            nested = outer.get_frame(inner_ele)
+            print("🔗 [iframe] iframe aninhado detectado — usando contexto interno.")
+            return nested
+    except Exception:
+        pass  # sem iframe aninhado — usa o outer normalmente
+
+    return outer
+
+
+def verificar_se_licao_completa(page: ChromiumPage) -> bool:
+    print("🔍 [Ação] Verificando se a lição já foi concluída...")
+
+    inner = _pegar_iframe(page)
+    if not inner:
+        print("⭐ [Status] Sem iframe — lição limpa ou ainda carregando.")
         return False
 
-def coletar_dados_licao(driver: WebDriver):
-    """
-    Função investigativa para capturar o código fonte do iframe da aula e uma foto da tela 
-    para criarmos a inteligência de resolução da atividade.
-    """
-    print("📸 [Investigação] Entrando no código da Lição Vazia para mapeamento...")
-    try:
-        # Entramos de volta no IFrame da lição
-        iframe = WebDriverWait(driver, 5).until(
-            EC.presence_of_element_located((By.XPATH, "//iframe[contains(@src, 'lesson-player')]"))
-        )
-        driver.switch_to.frame(iframe)
-    except:
-        pass
-    
-    # Dá mais um segundinho só pra garantir que a tela de atividade inicial abriu bonitinha
-    time.sleep(2)
-    
-    try:
-        driver.save_screenshot("print_da_licao6.png")
-        print("🖼️ [Bot] Print da tela salvo como 'print_da_licao6.png'.")
-        
-        with open("codigo_da_licao6.html", "w", encoding="utf-8") as f:
-            f.write(driver.page_source)
-        print("📄 [Bot] Código Fonte HTML salvo como 'codigo_da_licao6.html'. Pode me dar uma lida nisso!")
-        
-    except Exception as e:
-        print(f"❌ [Bot] Erro ao tentar tirar o print ou salvar o HTML: {e}")
-    finally:
-        # Voltar contexto
-        driver.switch_to.default_content()
+    print("🤿 [Ação] Mergulhando dentro do IFrame da lição...")
+    conclusao = inner.ele(
+        "xpath://*[contains(@class, 'passed-or-completed-message')] | "
+        "//*[contains(text(), 'Retake lesson')] | "
+        "//span[contains(text(), 'Pass')]",
+        timeout=TIMEOUT_LICAO,
+    )
 
-def entrar_proxima_atividade_da_licao(driver: WebDriver) -> bool:
-    """Busca dentro da lição a próxima atividade pendente (is-in-progress ou is-remaining) e tenta clicar."""
+    if conclusao:
+        print("ℹ️  [Status] Lição já concluída!")
+        return True
+    else:
+        print("⭐ [Status] Lição limpa! Essa é a alvo.")
+        return False
+
+
+def entrar_proxima_atividade_da_licao(page: ChromiumPage) -> bool:
     print("🎯 [Ação] Procurando a próxima atividade pendente nesta lição...")
-    try:
-        iframe = WebDriverWait(driver, 5).until(
-            EC.presence_of_element_located((By.XPATH, "//iframe[contains(@src, 'lesson-player')]"))
-        )
-        driver.switch_to.frame(iframe)
-    except:
-        pass
-    
-    try:
-        # Busca a etapa 'is-in-progress' ou a primeira que não tenha 'is-passed'
-        # O HTML usa '<ef-icon class="icon is-in-progress">'
-        xpath_proxima_atividade = "//li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-in-progress')]]"
-        
-        try:
-            atividade = WebDriverWait(driver, 5).until(
-                EC.element_to_be_clickable((By.XPATH, xpath_proxima_atividade))
-            )
-        except:
-            # Se não achou 'is-in-progress', tenta 'is-remaining'
-            xpath_proxima_atividade = "(//li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-remaining')]])[1]"
-            atividade = WebDriverWait(driver, 5).until(
-                EC.element_to_be_clickable((By.XPATH, xpath_proxima_atividade))
-            )
 
-        nome_atividade = atividade.text.replace('\n', ' - ')
-        print(f"✅ [Ação] Atividade encontrada: {nome_atividade}")
-        
-        # Clicar
-        driver.execute_script("arguments[0].scrollIntoView({behavior: 'smooth', block: 'center'});", atividade)
-        time.sleep(1)
-        try:
-            atividade.click()
-        except:
-            from selenium.webdriver.common.action_chains import ActionChains
-            ActionChains(driver).move_to_element(atividade).click().perform()
-            
-        print("🖱️  [Ação] Entrando na atividade...")
-        time.sleep(3) # Pausa para carregamento da atividade (React rendering)
-        driver.switch_to.default_content()
-        return True
-    except Exception as e:
-        print(f"⚠️ [Aviso] Não foi possível encontrar ou clicar na próxima atividade: {e}")
-        driver.switch_to.default_content()
+    inner = _pegar_iframe(page)
+    if not inner:
+        print("❌ [Erro] Iframe da lição não encontrado (aguardei 30s).")
         return False
 
+    # Tenta primeiro 'is-in-progress', depois 'is-remaining'
+    atividade = inner.ele(
+        "xpath://li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-in-progress')]]",
+        timeout=15,
+    )
+    if not atividade:
+        atividade = inner.ele(
+            "xpath:(//li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-remaining')]])[1]",
+            timeout=15,
+        )
+
+    if not atividade:
+        print("⚠️ [Aviso] Nenhuma atividade pendente localizada.")
+        return False
+
+    nome_atividade = atividade.text.replace("\n", " - ")
+    print(f"✅ [Ação] Atividade encontrada: {nome_atividade}")
+
+    atividade.scroll.to_see()
+    page.wait(random.uniform(0.8, 1.5))
+    atividade.click()
+    print("🖱️  [Ação] Entrando na atividade...")
+    page.wait(random.uniform(2.5, 4.0))
+    return True
+
+
+def investigar_atividades_da_licao(page: ChromiumPage, indice_licao: int = 1):
+    """
+    Modo de investigação: entra na lição indicada (padrão: 1ª),
+    percorre TODAS as atividades e salva screenshot + HTML de cada uma.
+    Usado para mapear o formato das atividades e criar lógica de resolução.
+    """
+    from pathlib import Path
+
+    pasta = Path("investigacao")
+    pasta.mkdir(exist_ok=True)
+
+    print(f"\n🔬 [Investigação] Entrando na lição {indice_licao} para mapear as atividades...")
+
+    sucesso = entrar_na_licao(page, indice_licao)
+    if not sucesso:
+        print(f"❌ [Investigação] Não foi possível entrar na lição {indice_licao}.")
+        return
+
+    inner = _pegar_iframe(page)
+    if not inner:
+        print("❌ [Investigação] Iframe da lição não encontrado.")
+        return
+
+    # Pega todas as atividades listadas (is-remaining + is-in-progress + is-passed)
+    atividades = inner.eles("xpath://li[contains(@class, 'list-item')]", timeout=15)
+    total = len(atividades)
+    print(f"📋 [Investigação] {total} atividades encontradas na lição.")
+
+    for idx in range(total):
+        # Recarrega a lista — o DOM pode mudar após cliques
+        inner = _pegar_iframe(page)
+        if not inner:
+            print("⚠️ [Investigação] Perdeu o iframe. Abortando.")
+            break
+
+        atividades = inner.eles("xpath://li[contains(@class, 'list-item')]", timeout=10)
+        if idx >= len(atividades):
+            break
+
+        atividade = atividades[idx]
+        nome = atividade.text.replace("\n", " - ").strip()[:60]  # limita o nome do arquivo
+        nome_arquivo = f"atividade_{idx + 1:02d}_{nome}".replace(" ", "_").replace("/", "-")
+
+        print(f"\n🔍 [{idx + 1}/{total}] Entrando em: {nome}")
+
+        atividade.scroll.to_see()
+        page.wait(random.uniform(0.5, 1.0))
+        atividade.click()
+        page.wait(random.uniform(3.0, 5.0))
+
+        # Screenshot da tela completa
+        screenshot_path = pasta / f"{nome_arquivo}.png"
+        page.get_screenshot(path=str(pasta), name=f"{nome_arquivo}.png")
+        print(f"   🖼️  Screenshot → investigacao/{nome_arquivo}.png")
+
+        # HTML do iframe
+        inner_atual = _pegar_iframe(page)
+        if inner_atual:
+            html_path = pasta / f"{nome_arquivo}.html"
+            with open(html_path, "w", encoding="utf-8") as f:
+                f.write(inner_atual.html)
+            print(f"   📄 HTML       → investigacao/{nome_arquivo}.html")
+
+        # Volta para a lista de atividades
+        page.back()
+        page.wait(random.uniform(2.0, 3.5))
+
+    print(f"\n✅ [Investigação] Concluída! Arquivos salvos em: investigacao/")
+    print("   Analise os HTMLs e prints para mapear o padrão de cada atividade.")

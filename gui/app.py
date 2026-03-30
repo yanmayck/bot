@@ -437,12 +437,23 @@ class App(ctk.CTk):
         ctk.CTkButton(
             btn_row,
             text="▶ Robô",
-            width=80,
+            width=75,
             height=30,
             fg_color=COLORS["success"],
             hover_color="#16a34a",
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda n=profile["name"]: self._start_bot(n),
+        ).pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            btn_row,
+            text="🔬 Investigar",
+            width=90,
+            height=30,
+            fg_color="#7c3aed",
+            hover_color="#6d28d9",
+            font=ctk.CTkFont(size=12),
+            command=lambda n=profile["name"]: self._start_investigar(n),
         ).pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
@@ -467,6 +478,44 @@ class App(ctk.CTk):
             command=lambda n=profile["name"]: self._delete_profile(n),
         ).pack(side="left")
 
+    def _start_investigar(self, profile_name: str):
+        """Roda o modo de investigação: entra na lição 1 e salva HTML + screenshot de cada atividade."""
+        profile = self.db.get_profile(profile_name)
+        if not profile:
+            messagebox.showerror("Erro", "Perfil não encontrado.")
+            return
+
+        self._set_status(f"🔬 Investigando lições do perfil '{profile_name}'...", "#7c3aed")
+
+        def _run():
+            try:
+                from funcoes.Openbrowser import BrowserManager
+                from automacao.actions import investigar_atividades_da_licao
+
+                self.settings.CHROME_DATA_PATH = profile["chrome_data_path"]
+                self.settings.CHROME_BOT_PROFILE = profile["profile_dir"]
+
+                manager = BrowserManager(self.settings)
+                try:
+                    page = manager.get_connected_driver(debug_port=9222)
+                except Exception as e:
+                    self.after(0, lambda err=e: messagebox.showwarning(
+                        "Chrome não encontrado",
+                        f"Abra o Chrome primeiro usando 'Abrir no Chrome'.\n\nDetalhe: {err}"
+                    ))
+                    self.after(0, lambda: self._set_status("❌ Chrome não estava aberto.", COLORS["danger"]))
+                    return
+
+                investigar_atividades_da_licao(page, indice_licao=1)
+                self.after(0, lambda: self._set_status(
+                    "✅ Investigação concluída! Veja a pasta 'investigacao/' no projeto.",
+                    COLORS["success"]
+                ))
+            except Exception as e:
+                self.after(0, lambda err=e: self._set_status(f"❌ Erro na investigação: {err}", COLORS["danger"]))
+
+        threading.Thread(target=_run, daemon=True).start()
+
     def _start_bot(self, profile_name: str):
         profile = self.db.get_profile(profile_name)
         if not profile:
@@ -477,30 +526,34 @@ class App(ctk.CTk):
 
         def _run():
             try:
-                # Import dinâmico da injeção do selenium e da lógica do bot
                 from funcoes.Openbrowser import BrowserManager
                 from automacao.main_bot import iniciar_robo
-                
-                # Atualizando dados do Chrome da Config global dinamicamente
+
+                # Atualiza a config com os dados do perfil selecionado
                 self.settings.CHROME_DATA_PATH = profile["chrome_data_path"]
                 self.settings.CHROME_BOT_PROFILE = profile["profile_dir"]
-                
+
                 manager = BrowserManager(self.settings)
-                
-                # INICIA UM NAVEGADOR INDETECTÁVEL NATIVO (Esconde a porta do Cloudflare)
+
+                # ══════════════════════════════════════════════════════════
+                # ESTRATÉGIA FURTIVA: conecta ao Chrome já aberto pelo usuário
+                # (aberto via botão "Abrir no Chrome" com --remote-debugging-port=9222)
+                # O Chrome foi iniciado de forma 100% humana — sem flags de bot.
+                # ══════════════════════════════════════════════════════════
                 try:
-                    driver = manager.get_desktop_driver()
+                    page = manager.get_connected_driver(debug_port=9222)
                 except Exception as e:
-                    self.after(0, lambda: messagebox.showwarning(
-                        "Erro ao iniciar Chrome Stealth",
-                        f"Falha ao iniciar o undetected_chromedriver:\n{e}"
+                    self.after(0, lambda err=e: messagebox.showwarning(
+                        "Chrome não encontrado",
+                        f"Não foi possível conectar ao Chrome aberto.\n"
+                        f"Por favor, abra o navegador primeiro usando 'Abrir no Chrome'.\n\nDetalhe: {err}"
                     ))
-                    self.after(0, lambda: self._on_bot_started(False, "Navegador Stealth falhou."))
+                    self.after(0, lambda: self._on_bot_started(False, "Chrome não estava aberto na porta 9222."))
                     return
 
-                # Executa a linha contendo a orquestração do curso de inglês
-                iniciar_robo(driver)
-                
+                # Inicia a orquestração do bot de inglês
+                iniciar_robo(page)
+
                 self.after(0, lambda: self._on_bot_started(True, ""))
             except Exception as e:
                 self.after(0, lambda param=e: self._on_bot_started(False, str(param)))

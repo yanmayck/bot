@@ -1,13 +1,10 @@
-# core/browser.py (Versão Corrigida e Melhorada)
+# core/browser.py (Refatorado para DrissionPage - Furtividade Máxima)
 
-import undetected_chromedriver as uc
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service as ChromeService
-from webdriver_manager.chrome import ChromeDriverManager
-from selenium.webdriver.chrome.options import Options
+from DrissionPage import ChromiumOptions, ChromiumPage
+import os
 
 class BrowserManager:
-    """Gerencia a criação de drivers do Selenium para diferentes plataformas."""
+    """Gerencia a criação do navegador usando DrissionPage (sem WebDriver)."""
 
     def __init__(self, config_manager):
         self.config = config_manager
@@ -16,51 +13,64 @@ class BrowserManager:
                 "Caminho do perfil ou nome do perfil não definidos na configuração."
             )
 
-    def _get_common_options(self) -> uc.ChromeOptions:
+    def _get_common_options(self) -> ChromiumOptions:
         """Cria e retorna as opções base do Chrome com o perfil do usuário."""
-        options = uc.ChromeOptions()
-        options.add_argument(f"--user-data-dir={self.config.CHROME_DATA_PATH}")
-        options.add_argument(f"--profile-directory={self.config.CHROME_BOT_PROFILE}")
+        co = ChromiumOptions()
+        
+        # Caminhos do Perfil de Usuário
+        co.set_user_data_path(self.config.CHROME_DATA_PATH)
+        co.set_user(self.config.CHROME_BOT_PROFILE)
+        
+        # Ocultar automação (As duas opções mais fortes do DrissionPage contra Cloudflare/PerimeterX)
+        co.set_argument('--disable-blink-features=AutomationControlled')
+        
+        # Desativar notificações irritantes e popups
+        co.set_pref('profile.default_content_setting_values.notifications', 2)
+        
+        # Otimizações de Memória e Crashes
+        co.set_argument('--no-sandbox')
+        co.set_argument('--disable-dev-shm-usage')
+        
+        # Impede que erros do chrome sujem o terminal
+        co.set_argument('--log-level=3')
 
-        # Evitar erros de crash (DevToolsActivePort) e limite de memória
-        options.add_argument("--no-sandbox")
-        options.add_argument("--disable-dev-shm-usage")
-        options.add_argument("--remote-allow-origins=*")
+        return co
 
-        options.add_argument("--disable-notifications")
-        options.add_argument("--disable-popup-blocking")
-
-        return options
-
-    def get_desktop_driver(self, is_headless: bool = False) -> uc.Chrome:
+    def get_desktop_driver(self, is_headless: bool = False) -> ChromiumPage:
         """
-        Retorna um driver do Chrome configurado para desktop.
-        Aceita um parâmetro para rodar em modo headless.
+        Retorna a página do ChromiumPage controlável.
+        No DrissionPage, o 'driver' principal com o qual mexemos é a própria página.
         """
-
-        options = self._get_common_options()
-        options.add_argument("--start-maximized")
-
-        # --- MUDANÇA PRINCIPAL AQUI ---
+        co = self._get_common_options()
+        
         if is_headless:
-            print(" Modo Headless ATIVADO para Desktop.\n")
-            options.add_argument("--headless=new")
+            print("👁️ [Bot] Iniciando em Modo Headless (Oculto).")
+            # Para DrissionPage o headless mode 'new' é recomendado para compatibilidade visual
+            co.headless(True)
+        else:
+            # Força o navegador a abrir maximizado se for visível
+            co.set_argument('--start-maximized')
 
-        driver = uc.Chrome(options=options)
+        # === INICIALIZAÇÃO DO NAVEGADOR ===
+        # O DrissionPage se anexa direto por CDP, sem expor o 'navigator.webdriver'
+        page = ChromiumPage(co)
+        
+        # Se estivermos com GUI aberta, garante o tamanho máximo
+        if not is_headless:
+             page.set.window.max()
 
-        return driver
+        return page
 
     def get_connected_driver(self, debug_port: int = 9222):
         """
-        Conecta o Selenium a um navegador Chrome JÁ ABERTO normalmente.
-        Esse é o nível MÁXIMO de Anti-Detecção (Stealth), pois o Chrome foi 
-        iniciando sem nenhuma flag maliciosa via Selenium.
+        Conecta a um Chrome já aberto com a porta de depuração exposta.
+        (Ainda mais invisível do que iniciar por script)
         """
-        options = Options()
-        # O pulo do gato: conectar via debugger
-        options.add_experimental_option("debuggerAddress", f"127.0.0.1:{debug_port}")
-
-        service = ChromeService(executable_path=ChromeDriverManager().install())
-        driver = webdriver.Chrome(service=service, options=options)
+        co = ChromiumOptions()
+        co.set_local_port(debug_port)
         
-        return driver
+        try:
+             page = ChromiumPage(addr_or_opts=co)
+             return page
+        except Exception as e:
+             raise ValueError(f"Não foi possível conectar ao Chrome aberto na porta {debug_port}. Ele está aberto com '--remote-debugging-port={debug_port}'? Erro: {e}")

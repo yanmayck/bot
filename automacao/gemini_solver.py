@@ -1,133 +1,196 @@
+"""
+Solver visual de atividades usando Gemini (DrissionPage).
+Tira screenshot, envia para a IA, e digita a resposta de forma humana no campo.
+"""
 from pathlib import Path
-import time
 import random
+import time
 from agno.agent import Agent
 from agno.media import Image
 from agno.models.google import Gemini
 from funcoes.config import Settings
+from DrissionPage import ChromiumPage
 
 config = Settings()
 
-def resolver_atividade_visualmente(driver):
+
+# ── Tabela de Erros de Digitação (Simula Teclado QWERTY) ───────────────────────
+# Para cada letra mantemos uma lista de "vizinhas" que um humano erraria ao digitar
+_KEYBOARD_NEIGHBORS: dict[str, list[str]] = {
+    "a": ["q", "s", "z"], "b": ["v", "g", "n"], "c": ["x", "d", "v"],
+    "d": ["s", "e", "f", "c"], "e": ["w", "r", "d"], "f": ["d", "r", "g", "v"],
+    "g": ["f", "t", "h", "b"], "h": ["g", "y", "j", "n"], "i": ["u", "o", "k"],
+    "j": ["h", "u", "k", "m"], "k": ["j", "i", "l"], "l": ["k", "o", "p"],
+    "m": ["n", "j", "k"], "n": ["b", "h", "m"], "o": ["i", "p", "l"],
+    "p": ["o", "l"], "q": ["w", "a"], "r": ["e", "t", "f"],
+    "s": ["a", "w", "d", "x"], "t": ["r", "y", "g"], "u": ["y", "i", "h"],
+    "v": ["c", "f", "b"], "w": ["q", "e", "s"], "x": ["z", "s", "c"],
+    "y": ["t", "u", "h"], "z": ["a", "x"],
+}
+
+
+def _digitar_humano(elemento, texto: str):
+    """
+    Digita texto caractere a caractere simulando errros e correções de digitação.
+    Taxa de erro: ~2% por caractere (pausa e corrige com Backspace).
+    Velocidade: 60-130ms entre teclas, com pausas curtas de 'respiração'.
+    """
+    for i, char in enumerate(texto):
+        char_lower = char.lower()
+
+        # Produz erro de digitação ~2% das vezes (apenas em letras que têm vizinhos)
+        if char_lower in _KEYBOARD_NEIGHBORS and random.random() < 0.02:
+            typo = random.choice(_KEYBOARD_NEIGHBORS[char_lower])
+            elemento.input(typo, clear=False)
+            time.sleep(random.uniform(0.08, 0.20))   # micro-pausa antes de perceber o erro
+            elemento.input("\x08", clear=False)       # Backspace
+            time.sleep(random.uniform(0.05, 0.15))   # hesitação antes de redigitar
+
+        elemento.input(char, clear=False)
+
+        # Velocidade base de digitação (60–130 ms)
+        time.sleep(random.uniform(0.06, 0.13))
+
+        # A cada ~7 palavras simula uma "pausa para pensar" (0.5–1.5s)
+        if char == " " and random.random() < 0.14:
+            time.sleep(random.uniform(0.5, 1.5))
+
+
+def resolver_atividade_visualmente(page: ChromiumPage):
     """
     Tira um screenshot da atividade atual e envia para o Gemini.
+    Ao receber a resposta, digita de forma humana no campo.
     """
-    print("📸 [Gemini] Preparando para tirar print da tela atual e salvar HTML...")
-    
-    # Criar pasta temp caso não exista, ou salva na pasta local
+    print("📸 [Gemini] Preparando screenshot e HTML da atividade...")
+
     image_name = "print_atividade_final.png"
     html_name = "codigo_atividade_final.html"
     image_path = Path(__file__).resolve().parent.parent / image_name
     html_path = Path(__file__).resolve().parent.parent / html_name
-    
-    # Tira o print externo e salva localmente (melhor capturar o iframe inteiro visivel)
-    driver.save_screenshot(str(image_path))
-    print(f"📸 [Gemini] Print salvo em: {image_name}")
-    
-    # Precisamos entrar no iframe para pegar o HTML real da atividade
-    from selenium.webdriver.common.by import By
-    iframes = driver.find_elements(By.XPATH, "//iframe[contains(@src, 'lesson-player')]")
-    entrou_no_iframe = False
-    if iframes:
-        driver.switch_to.frame(iframes[0])
-        entrou_no_iframe = True
-        print("🔍 [Gemini] Contexto alterado para dentro do iframe da lição.")
 
-    # Baixa o HTML da página
+    # Screenshot da tela completa (visão de fora do iframe)
+    page.get_screenshot(path=str(image_path.parent), name=image_path.name)
+    print(f"📸 [Gemini] Print salvo em: {image_name}")
+
+    # Entra no iframe para pegar o HTML real da atividade
+    iframes = page.eles("xpath://iframe[contains(@src, 'lesson-player')]")
+    inner = None
+    if iframes:
+        # ✅ API correta DrissionPage v4: page.get_frame(elemento_iframe)
+        try:
+            inner = page.get_frame(iframes[0])
+            print("🔍 [Gemini] Contexto alterado para dentro do iframe da lição.")
+        except Exception as e:
+            print(f"⚠️ [Gemini] Não foi possível entrar no iframe: {e}")
+
     try:
+        alvo = inner if inner else page
         with open(html_path, "w", encoding="utf-8") as f:
-            f.write(driver.page_source)
+            f.write(alvo.html)
         print(f"📄 [Gemini] HTML da atividade salvo em: {html_name}")
     except Exception as e:
         print(f"❌ Erro ao salvar o HTML: {e}")
 
-    # ===== Fechar o Spam/Popup de Instrução (se existir) =====
+    # ── Fechar popup de instrução (se existir) ──────────────────────────────────
     try:
-        # A classe que localizamos na análise: ask-addi-non-overlay ou close-button genérico
-        botoes_fechar = driver.find_elements(By.XPATH, "//div[contains(@class, 'ask-addi-non-overlay')]//button[contains(@class, 'close-button')]")
-        if not botoes_fechar:
-            botoes_fechar = driver.find_elements(By.XPATH, "//button[contains(@class, 'close-button')]")
-        
-        if botoes_fechar and botoes_fechar[0].is_displayed():
+        ctx = inner if inner else page
+        btn_fechar = ctx.ele(
+            "xpath://div[contains(@class, 'ask-addi-non-overlay')]"
+            "//button[contains(@class, 'close-button')]",
+            timeout=3,
+        )
+        if not btn_fechar:
+            btn_fechar = ctx.ele("xpath://button[contains(@class, 'close-button')]", timeout=3)
+
+        if btn_fechar:
             print("🧹 [Bot] Fechando popup/spam de instruções...")
-            botoes_fechar[0].click()
-            time.sleep(1)
-    except Exception as e:
-        print(f"⚠️ [Bot] Verificação de popup falhou ou não existe: {str(e)}")
+            btn_fechar.click()
+            page.wait(random.uniform(0.8, 1.5))
+    except Exception:
+        pass
 
-
-    # ===== Acionando a IA do Gemini =====
-    print("🤖 [Gemini] Enviando print para análise com o modelo gemini-2.0-flash...")
+    # ── Chamada à IA Gemini ──────────────────────────────────────────────────────────
+    MODEL_ID = "gemini-2.5-flash-lite"  # modelo mais rápido e disponível
+    print(f"🤖 [Gemini] Enviando print para análise com {MODEL_ID}...")
     agent = Agent(
-        model=Gemini(id="gemini-2.0-flash", api_key=config.GEMINI_API_KEY),
-        markdown=False # Desativando markdown para não atrapalhar no campo de texto
+        model=Gemini(id=MODEL_ID, api_key=config.GEMINI_API_KEY),
+        markdown=False,
     )
-    
-    prompt = "Leia as instruções da atividade de inglês na imagem (provavelmente estão em um popup). Escreva uma resposta natural e em inglês para a atividade solicitada, cumprindo todos os requisitos. Responda APENAS com o texto em inglês limpo, sem aspas, formatações estranhas, markdown, ou introduções. Apenas o texto puro que eu devo preencher no campo."
-    texto_gerado = "I really love summer because it brings me joy and energy. The warm weather is perfect for outdoor activities like swimming, hiking, and picnicking. I enjoy the long sunny days and beautiful sunsets. It is a great season to relax, travel with friends, and make wonderful memories outdoors." # Fallback seguro
-    
+
+    prompt = (
+        "Leia as instruções da atividade de inglês na imagem (provavelmente estão em um popup). "
+        "Escreva uma resposta natural e em inglês para a atividade solicitada, cumprindo todos os requisitos. "
+        "Responda APENAS com o texto em inglês limpo, sem aspas, formatações estranhas, "
+        "markdown, ou introduções. Apenas o texto puro que eu devo preencher no campo."
+    )
+    # Fallback seguro caso a IA falhe
+    texto_gerado = (
+        "I really love summer because it brings me joy and energy. "
+        "The warm weather is perfect for outdoor activities like swimming, hiking, and picnicking. "
+        "I enjoy the long sunny days and beautiful sunsets. "
+        "It is a great season to relax, travel with friends, and make wonderful memories outdoors."
+    )
+
     try:
         resposta = agent.run(prompt, images=[Image(filepath=str(image_path))])
         texto_gerado = resposta.content.strip()
-        
-        print("\n" + "="*50)
+
+        print("\n" + "=" * 50)
         print("🤖 RESPOSTA DO GEMINI:")
-        print("="*50)
+        print("=" * 50)
         print(texto_gerado)
-        print("="*50 + "\n")
-        
-        # Deletando a imagem gerada após terminar
+        print("=" * 50 + "\n")
+
         try:
             image_path.unlink(missing_ok=True)
         except Exception:
             pass
-            
+
     except Exception as e:
         print(f"❌ [Gemini] Falhou a IA, usando texto de fallback. Erro: {e}")
 
-    # ===== Escrevendo a resposta no HTML =====
+    # ── Escrevendo resposta no campo de texto ───────────────────────────────────
     try:
-        print("⌨️ [Bot] Localizando o campo de texto...")
-        # A textarea detectada na nossa análise:
-        text_areas = driver.find_elements(By.XPATH, "//textarea[contains(@class, 'mat-mdc-input-element')] | //ef-writing-challenge-input//textarea | //textarea")
-        
-        if text_areas:
-            text_area = text_areas[0]
-            # Clica para focar
+        ctx = inner if inner else page
+        print("⌨️ [Bot] Localizando o campo de texto (aguardando até 30s)...")
+        text_area = ctx.ele(
+            "xpath://textarea[contains(@class, 'mat-mdc-input-element')] | "
+            "//ef-writing-challenge-input//textarea | "
+            "//textarea",
+            timeout=30,
+        )
+
+        if text_area:
             text_area.click()
-            time.sleep(1)
-            
-            print("✍️ [Bot] Escrevendo a resposta palavra por palavra...")
-            palavras = texto_gerado.split(" ")
-            for palavra in palavras:
-                text_area.send_keys(palavra + " ")
-                time.sleep(random.uniform(0.1, 0.4)) # Digitação humana
-                
-            print("✅ [Bot] Resumo escrito com sucesso! A tarefa está pronta para ser enviada.")
-            time.sleep(2)
-            
-            # Clicando no botão Next que o usuário forneceu
+            page.wait(random.uniform(0.8, 1.5))
+
+            print("✍️ [Bot] Escrevendo a resposta com digitação humana...")
+            _digitar_humano(text_area, texto_gerado)
+            print("✅ [Bot] Resposta escrita! Pronta para ser enviada.")
+            page.wait(random.uniform(1.5, 3.0))
+
+            # ── Clicar no botão Next/Submit ─────────────────────────────────────
             print("🚀 [Bot] Clicando no botão Next/Submit...")
             try:
-                botoes_next = driver.find_elements(By.XPATH, "//button[contains(@class, 'multi-stage-main-next-task-button')] | //button[.//span[contains(text(), 'Next')]]")
-                if botoes_next:
-                    if botoes_next[0].is_enabled():
-                        botoes_next[0].click()
+                btn_next = ctx.ele(
+                    "xpath://button[contains(@class, 'multi-stage-main-next-task-button')] | "
+                    "//button[.//span[contains(text(), 'Next')]]",
+                    timeout=5,
+                )
+                if btn_next:
+                    if btn_next.states.is_enabled:
+                        btn_next.click()
                         print("✅ [Bot] Atividade enviada com sucesso!")
-                        time.sleep(3)
+                        page.wait(random.uniform(2.5, 4.0))
                     else:
-                        print("⚠️ [Bot] O botão 'Next' foi encontrado, mas está desabilitado (o site não reconheceu o texto ainda).")
+                        print("⚠️ [Bot] Botão 'Next' encontrado mas ainda desabilitado (site não reconheceu o texto).")
                 else:
                     print("❌ [Bot] Não foi possível encontrar o botão 'Next'.")
             except Exception as e:
                 print(f"❌ [Bot] Erro ao tentar clicar no botão Next: {e}")
-            
+
         else:
             print("❌ [Bot] Não foi possível encontrar o campo de texto para a atividade.")
-            
+
     except Exception as e:
         print(f"❌ [Bot] Erro ao tentar escrever na tela: {e}")
-
-    # Volta ao contexto original antes de sair da função
-    if entrou_no_iframe:
-        driver.switch_to.default_content()
