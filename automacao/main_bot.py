@@ -79,36 +79,52 @@ def percorrer_licoes(page: ChromiumPage):
 def identificar_tela(page: ChromiumPage) -> str:
     """Verifica os elementos na tela para deduzir onde o usuário está."""
 
-    licoes = page.eles("xpath://li[contains(@class, 'border-t-gray-200')]")
-    if len(licoes) > 0:
-        return "LISTA_LICOES"
-
+    # 1. Verifica se estamos na Dashboard com botão Study na página principal
     botoes_study = page.eles("xpath://button[normalize-space()='Study']")
     if len(botoes_study) > 0:
         return "DASHBOARD"
 
+    # 2. Verifica se há um iframe (lesson-player)
     iframes_licao = page.eles("xpath://iframe[contains(@src, 'lesson-player')]")
     if len(iframes_licao) > 0:
-        # ✅ API correta DrissionPage v4: page.get_frame(elemento)
         try:
+            # ✅ API correta: page.get_frame(elemento)
             inner = page.get_frame(iframes_licao[0])
+            
+            # --- Busca na lista de lições DENTRO do iframe ---
+            licoes_no_iframe = inner.eles("xpath://li[contains(@class, 'border-t-gray-200')]", timeout=2)
+            
+            # Se achou lições mas não achou os outros elementos, estamos na lista
+            # mas precisamos checar se não estamos DENTRO de uma lição específica.
+            etapas = inner.eles("xpath://ol[contains(@class, 'steps')]/li", timeout=2)
+            
+            if len(licoes_no_iframe) > 0 and len(etapas) == 0:
+                return "LISTA_LICOES"
 
+            # --- Busca estados de conclusão dentro da lição ---
             xpath_sucesso = (
                 "//*[contains(@class, 'passed-or-completed-message')] | "
                 "//*[contains(text(), 'Retake lesson')] | "
                 "//span[contains(text(), 'Pass')]"
             )
-            mensagens = inner.eles(f"xpath:{xpath_sucesso}")
+            mensagens = inner.eles(f"xpath:{xpath_sucesso}", timeout=2)
             if len(mensagens) > 0:
                 return "LICAO_CONCLUIDA"
 
-            etapas = inner.eles("xpath://ol[contains(@class, 'steps')]/li")
             if len(etapas) > 0:
                 return "LICAO_ATIVA"
 
+            # Se tem iframe mas nada bateu, pode ser o início de uma atividade
             return "ATIVIDADE_EM_ANDAMENTO"
-        except Exception:
+            
+        except Exception as e:
+            print(f"⚠️ [Bot] Erro ao analisar contexto do iframe: {e}")
             return "DENTRO_DA_LICAO_BARE"
+
+    # 3. Fallback: Verifica lições na página principal (caso o site mude)
+    licoes_main = page.eles("xpath://li[contains(@class, 'border-t-gray-200')]", timeout=2)
+    if len(licoes_main) > 0:
+        return "LISTA_LICOES"
 
     return "DESCONHECIDA"
 

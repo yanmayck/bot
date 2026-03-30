@@ -22,7 +22,9 @@ def clicar_botao_study(page: ChromiumPage):
 
 def obter_quantidade_licoes(page: ChromiumPage) -> int:
     try:
-        licoes = page.eles("xpath://li[contains(@class, 'border-t-gray-200')]", timeout=TIMEOUT_LICAO)
+        # Tenta contexto do iframe primeiro, se falhar usa a página principal
+        ctx = _pegar_iframe(page, timeout=5) or page
+        licoes = ctx.eles("xpath://li[contains(@class, 'border-t-gray-200')]", timeout=10)
         return len(licoes)
     except Exception as e:
         print(f"❌ [Erro] Não conseguiu encontrar as lições na tela: {e}")
@@ -31,8 +33,10 @@ def obter_quantidade_licoes(page: ChromiumPage) -> int:
 
 def entrar_na_licao(page: ChromiumPage, indice_1_based: int) -> bool:
     try:
+        # Busca o contexto onde as lições estão (provavelmente no iframe)
+        ctx = _pegar_iframe(page, timeout=5) or page
         xpath = f"xpath:(//li[contains(@class, 'border-t-gray-200')])[{indice_1_based}]"
-        licao = page.ele(xpath, timeout=TIMEOUT_LICAO)
+        licao = ctx.ele(xpath, timeout=TIMEOUT_LICAO)
 
         licao.scroll.to_see()
         page.wait(random.uniform(1.2, 2.0))
@@ -157,22 +161,42 @@ def entrar_proxima_atividade_da_licao(page: ChromiumPage) -> bool:
 
 def investigar_atividades_da_licao(page: ChromiumPage, indice_licao: int = 1):
     """
-    Modo de investigação: entra na lição indicada (padrão: 1ª),
-    percorre TODAS as atividades e salva screenshot + HTML de cada uma.
-    Usado para mapear o formato das atividades e criar lógica de resolução.
+    Modo de investigação: Se já estiver dentro de uma lição, mapeia as atividades.
+    Se estiver na lista, clica na lição alvo primeiro.
     """
     from pathlib import Path
 
     pasta = Path("investigacao")
     pasta.mkdir(exist_ok=True)
 
-    print(f"\n🔬 [Investigação] Entrando na lição {indice_licao} para mapear as atividades...")
+    inner = _pegar_iframe(page, timeout=5)
+    ctx = inner if inner else page
 
-    sucesso = entrar_na_licao(page, indice_licao)
-    if not sucesso:
-        print(f"❌ [Investigação] Não foi possível entrar na lição {indice_licao}.")
-        return
+    # Verifica se já estamos dentro da lição (vendo as atividades)
+    etapas = ctx.eles("xpath://ol[contains(@class, 'steps')]/li", timeout=2)
 
+    if len(etapas) > 0:
+        print("\nℹ️ [Investigação] Já estamos dentro de uma lição. Vamos mapear suas atividades!")
+    else:
+        print("\n📸 [Investigação] Capturando HTML da lista de lições para análise...")
+        try:
+            # Tenta pegar o HTML do iframe, que é onde o conteúdo real está
+            html_content = inner.html if inner else page.html
+            with open(pasta / "lista_licoes.html", "w", encoding="utf-8") as f:
+                f.write(html_content)
+            page.get_screenshot(path=str(pasta), name="lista_licoes.png")
+            print("   📄 HTML salvo: investigacao/lista_licoes.html")
+            print("   🖼️  Print salvo: investigacao/lista_licoes.png")
+        except Exception as e:
+            print(f"❌ [Investigação] Erro ao salvar dados da lista: {e}")
+
+        print(f"\n🔬 [Investigação] Tentando entrar na lição {indice_licao}...")
+        sucesso = entrar_na_licao(page, indice_licao)
+        if not sucesso:
+            print(f"❌ [Investigação] Não foi possível encontrar a lição na lista.")
+            return
+
+    # A partir daqui, estamos garantidamente dentro da lição (vendo as atividades)
     inner = _pegar_iframe(page)
     if not inner:
         print("❌ [Investigação] Iframe da lição não encontrado.")
@@ -205,22 +229,39 @@ def investigar_atividades_da_licao(page: ChromiumPage, indice_licao: int = 1):
         atividade.click()
         page.wait(random.uniform(3.0, 5.0))
 
-        # Screenshot da tela completa
-        screenshot_path = pasta / f"{nome_arquivo}.png"
-        page.get_screenshot(path=str(pasta), name=f"{nome_arquivo}.png")
-        print(f"   🖼️  Screenshot → investigacao/{nome_arquivo}.png")
-
-        # HTML do iframe
+        # Aguarda a atividade carregar na tela (procura pelo botão X)
         inner_atual = _pegar_iframe(page)
         if inner_atual:
+            print("   ⏳ Esperando a atividade carregar...")
+            btn_close = inner_atual.ele("xpath://button[contains(@class, 'close-button')]", timeout=15)
+            if not btn_close:
+                print("   ⚠️ A atividade demorou para carregar ou o formato é diferente.")
+            page.wait(1.5) # Dá só mais um tempo para as animações pararem
+
+            # Screenshot da tela
+            page.get_screenshot(path=str(pasta), name=f"{nome_arquivo}.png")
+            print(f"   🖼️  Screenshot → investigacao/{nome_arquivo}.png")
+
+            # HTML do iframe
             html_path = pasta / f"{nome_arquivo}.html"
             with open(html_path, "w", encoding="utf-8") as f:
                 f.write(inner_atual.html)
             print(f"   📄 HTML       → investigacao/{nome_arquivo}.html")
 
-        # Volta para a lista de atividades
-        page.back()
-        page.wait(random.uniform(2.0, 3.5))
+            try:
+                # O botão de fechar (X) já foi buscado acima, se existir, clica nele
+                if btn_close:
+                    print("   ❌ Clicando no botão X para fechar a atividade...")
+                    btn_close.click()
+                    page.wait(random.uniform(2.0, 3.5))
+                else:
+                    print("   ⚠️ Botão X não encontrado. Recarregando a página por segurança...")
+                    page.refresh()
+                    page.wait(random.uniform(5.0, 8.0))
+            except Exception as e:
+                print(f"   ⚠️ Erro ao tentar clicar no botão X: {e}")
+        else:
+            print("   ⚠️ Iframe perdido antes de fechar a atividade.")
 
     print(f"\n✅ [Investigação] Concluída! Arquivos salvos em: investigacao/")
     print("   Analise os HTMLs e prints para mapear o padrão de cada atividade.")
