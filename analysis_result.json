@@ -1,0 +1,44 @@
+{
+  "popups": [
+    {
+      "class": [
+        "ask-addi-non-overlay",
+        "ng-star-inserted"
+      ],
+      "id": null,
+      "button_text": "",
+      "button_class": [
+        "close-button",
+        "ng-star-inserted"
+      ]
+    }
+  ],
+  "action_buttons": [],
+  "inputs": [
+    {
+      "type": "textarea",
+      "class": [
+        "mat-mdc-input-element",
+        "textarea",
+        "cdk-text-field-autofill-monitored"
+      ],
+      "id": "mat-input-3",
+      "placeholder": null
+    },
+    {
+      "name": "ef-writing-challenge-task",
+      "type": "custom_tag",
+      "class": null,
+      "id": null
+    },
+    {
+      "name": "ef-writing-challenge-input",
+      "type": "custom_tag",
+      "class": [
+        "answer-input",
+        "ng-star-inserted"
+      ],
+      "id": null
+    }
+  ]
+}
