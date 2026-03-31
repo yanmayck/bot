@@ -11,8 +11,70 @@ from automacao.actions import (
     entrar_na_licao,
     verificar_se_licao_completa,
     entrar_proxima_atividade_da_licao,
+    _pegar_iframe,
     TIMEOUT_LICAO,
 )
+from automacao.handlers import executar_handler
+
+
+def _executar_licao_completa(page: ChromiumPage, idx_licao: int):
+    """
+    Loop interno: fica na mesma lição executando uma atividade por vez
+    até não encontrar mais pendências ou a lição ser marcada como completa.
+    """
+    max_atividades = 30  # segurança contra loop infinito
+    erros_consecutivos = 0
+
+    for tentativa in range(max_atividades):
+        page.wait(random.uniform(1.5, 3.0))
+
+        # Verifica se a lição já foi concluída
+        if verificar_se_licao_completa(page):
+            print(f"🏁 [Bot] Lição {idx_licao} concluída! Voltando à lista...")
+            page.back()
+            page.wait(random.uniform(2.5, 4.0))
+            return
+
+        # Busca próxima atividade pendente
+        sucesso, nome_atividade = entrar_proxima_atividade_da_licao(page)
+
+        if not sucesso:
+            # Sem atividade pendente — re-verifica se a lição está completa
+            page.wait(random.uniform(2.0, 3.5))
+            if verificar_se_licao_completa(page):
+                print(f"🏁 [Bot] Lição {idx_licao} concluída! Voltando à lista...")
+                page.back()
+                page.wait(random.uniform(2.5, 4.0))
+                return
+            erros_consecutivos += 1
+            print(f"⚠️ [Bot] Sem atividade pendente ({erros_consecutivos}x). Aguardando...")
+            if erros_consecutivos >= 3:
+                print("❌ [Bot] Não consegue encontrar atividades. Encerrando lição.")
+                return
+            page.wait(random.uniform(3.0, 5.0))
+            continue
+
+        erros_consecutivos = 0
+        print(f"✅ [Bot] Atividade iniciada: {nome_atividade}")
+
+        # Executa o handler da atividade
+        ctx = _pegar_iframe(page) or page
+        resultado = executar_handler(ctx, page, nome_atividade=nome_atividade)
+
+        if resultado == "PRECISA_IA_FINAL_TASK":
+            print("🤖 [Bot] Final Task — acionando Gemini...")
+            from automacao.gemini_solver import resolver_atividade_visualmente
+            resolver_atividade_visualmente(page)
+        elif resultado == "AVANCOU":
+            print(f"⚡ [Bot] Atividade resolvida nativamente!")
+        elif resultado == "ERRO":
+            print(f"⚠️ [Bot] Handler falhou. Debug salvo em debug/")
+            erros_consecutivos += 1
+            if erros_consecutivos >= 3:
+                print("❌ [Bot] Muitos erros consecutivos. Encerrando lição.")
+                return
+
+    print(f"⚠️ [Bot] Limite de atividades atingido na lição {idx_licao}.")
 
 
 def percorrer_licoes(page: ChromiumPage):
@@ -49,30 +111,9 @@ def percorrer_licoes(page: ChromiumPage):
             page.wait(random.uniform(2.5, 4.0))
             continue
 
-        # ── Lição alvo encontrada ─────────────────────────────────────────────
+        # ── Lição alvo encontrada — executa TODAS as atividades dela ────────
         print(f"🎯 [Bot] BINGO! A lição incompleta é a {i}. Iniciando automação!")
-        sucesso_atividade = entrar_proxima_atividade_da_licao(page)
-
-        if not sucesso_atividade:
-            # ── FALLBACK: re-verifica se a lição estava de fato concluída ─────
-            print("🔁 [Fallback] Falhou ao entrar na atividade. Re-verificando a lição...")
-            page.wait(random.uniform(3.0, 5.0))
-
-            completa_recheck = verificar_se_licao_completa(page)
-            if completa_recheck:
-                print("ℹ️  [Fallback] A lição na verdade JÁ estava concluída! Voltando à lista...")
-                page.back()
-                page.wait(random.uniform(2.5, 4.0))
-                continue
-            else:
-                print("⚠️  [Fallback] A lição ainda está incompleta mas não foi possível")
-                print("              entrar na atividade. Verifique manualmente a tela.")
-                break
-
-        # Atividade encontrada e iniciada com sucesso
-        print("✅ [Bot] Atividade iniciada! Resolvendo com IA...")
-        from automacao.gemini_solver import resolver_atividade_visualmente
-        resolver_atividade_visualmente(page)
+        _executar_licao_completa(page, i)
         break
 
 
@@ -156,16 +197,18 @@ def iniciar_robo(page: ChromiumPage):
             percorrer_licoes(page)
 
         elif tela_atual == "LICAO_ATIVA":
-            print("➡️  [Bot] Já dentro de uma lição! Indo para a próxima pendência...")
-            sucesso = entrar_proxima_atividade_da_licao(page)
-            if sucesso:
-                from automacao.gemini_solver import resolver_atividade_visualmente
-                resolver_atividade_visualmente(page)
+            print("➡️  [Bot] Já dentro de uma lição! Executando todas as atividades...")
+            _executar_licao_completa(page, 0)
 
         elif tela_atual == "ATIVIDADE_EM_ANDAMENTO":
-            print("➡️  [Bot] Dentro de uma atividade. Resolvendo com IA...")
-            from automacao.gemini_solver import resolver_atividade_visualmente
-            resolver_atividade_visualmente(page)
+            print("➡️  [Bot] Dentro de uma atividade. Resolvendo e continuando...")
+            ctx = _pegar_iframe(page) or page
+            resultado = executar_handler(ctx, page, nome_atividade="atividade_em_andamento")
+            if resultado == "PRECISA_IA_FINAL_TASK":
+                from automacao.gemini_solver import resolver_atividade_visualmente
+                resolver_atividade_visualmente(page)
+            # Continua o loop da lição após resolver a atividade atual
+            _executar_licao_completa(page, 0)
 
         else:
             print("❓ [Bot] Não consegui determinar a página.")

@@ -110,45 +110,65 @@ def verificar_se_licao_completa(page: ChromiumPage) -> bool:
         return False
 
     print("🤿 [Ação] Mergulhando dentro do IFrame da lição...")
+
+    # Verificação 1 — seletores legados (timeout curto para não travar)
     conclusao = inner.ele(
         "xpath://*[contains(@class, 'passed-or-completed-message')] | "
         "//*[contains(text(), 'Retake lesson')] | "
         "//span[contains(text(), 'Pass')]",
-        timeout=TIMEOUT_LICAO,
+        timeout=3,
     )
-
     if conclusao:
-        print("ℹ️  [Status] Lição já concluída!")
+        print("ℹ️  [Status] Lição já concluída! (seletor legado)")
         return True
-    else:
-        print("⭐ [Status] Lição limpa! Essa é a alvo.")
-        return False
+
+    # Verificação 2 — checar se TODOS os list-items têm is-passed (nenhum pendente)
+    # Aguarda a lista carregar primeiro
+    lista = inner.eles("xpath://li[contains(@class, 'list-item')]", timeout=10)
+    if len(lista) > 0:
+        pendente = inner.ele(
+            "xpath://li[contains(@class, 'list-item') and ("
+            ".//ef-icon[contains(@class, 'is-in-progress')] or "
+            ".//ef-icon[contains(@class, 'is-remaining')]"
+            ")]",
+            timeout=3,
+        )
+        if pendente is None:
+            print("ℹ️  [Status] Lição já concluída! (todas as atividades is-passed)")
+            return True
+
+    print("⭐ [Status] Lição limpa! Essa é a alvo.")
+    return False
 
 
-def entrar_proxima_atividade_da_licao(page: ChromiumPage) -> bool:
+def entrar_proxima_atividade_da_licao(page: ChromiumPage) -> tuple[bool, str]:
+    """
+    Retorna (sucesso, nome_da_atividade).
+    nome_da_atividade é uma string vazia se não encontrou.
+    """
     print("🎯 [Ação] Procurando a próxima atividade pendente nesta lição...")
 
     inner = _pegar_iframe(page)
     if not inner:
         print("❌ [Erro] Iframe da lição não encontrado (aguardei 30s).")
-        return False
+        return False, ""
 
     # Tenta primeiro 'is-in-progress', depois 'is-remaining'
     atividade = inner.ele(
         "xpath://li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-in-progress')]]",
-        timeout=15,
+        timeout=8,
     )
     if not atividade:
         atividade = inner.ele(
             "xpath:(//li[contains(@class, 'list-item') and .//ef-icon[contains(@class, 'is-remaining')]])[1]",
-            timeout=15,
+            timeout=8,
         )
 
     if not atividade:
         print("⚠️ [Aviso] Nenhuma atividade pendente localizada.")
-        return False
+        return False, ""
 
-    nome_atividade = atividade.text.replace("\n", " - ")
+    nome_atividade = atividade.text.replace("\n", " - ").strip()
     print(f"✅ [Ação] Atividade encontrada: {nome_atividade}")
 
     atividade.scroll.to_see()
@@ -156,7 +176,7 @@ def entrar_proxima_atividade_da_licao(page: ChromiumPage) -> bool:
     atividade.click()
     print("🖱️  [Ação] Entrando na atividade...")
     page.wait(random.uniform(2.5, 4.0))
-    return True
+    return True, nome_atividade
 
 
 def investigar_atividades_da_licao(page: ChromiumPage, indice_licao: int = 1):
